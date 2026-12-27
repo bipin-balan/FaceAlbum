@@ -130,7 +130,8 @@ def _still(item, size, style: Style, caption: str) -> np.ndarray:
     return np.asarray(canvas)
 
 
-def make_video(items, out: Path, style: Style, timing: Timing) -> tuple[Path, list[str]]:
+def make_video(items, out: Path, style: Style, timing: Timing,
+               progress=lambda done, total, msg: None) -> tuple[Path, list[str]]:
     """Write an H.264 .mp4. Never overwrites, and leaves nothing behind if it fails."""
     import av
     style.check()
@@ -156,6 +157,7 @@ def make_video(items, out: Path, style: Style, timing: Timing) -> tuple[Path, li
 
             before = None
             for k, item in enumerate(items):
+                progress(k, len(items), "photos added to the video")
                 now = _still(item, size, style, timing.caption)
                 if before is not None:
                     for f in range(1, fade + 1):

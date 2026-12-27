@@ -83,6 +83,26 @@ The second makes one file per photo, ready for a time-lapse. `--eye-x` and `--ey
 spot (50 is the center) and `--eye-size` sets how close the crop is. It follows the largest
 face among the people you chose. The spot is relative to each photo's frame in the collage.
 
+## Upscaling small or old photos
+
+Uses AI to make low-resolution photos larger and sharper. The first use downloads a 4.9 MB
+model; after that it works offline.
+
+- **In collages and videos**: tick "Sharpen small photos with AI upscaling". Only photos that
+  must be enlarged to fit are affected.
+- **As separate copies**: under Create, set Type to "Enlarged photos". Originals are untouched.
+
+On the command line:
+
+    facealbum video "Sam growing up" --all Sam --upscale
+    facealbum upscale "Old family photos" --all Grandma --factor 4
+    facealbum upscale scans --files "D:\Scans\beach.jpg" --factor 2
+
+- It invents plausible detail, so tiny faces can change slightly. Lower the strength (default
+  60) for a more natural look, and don't rely on it to identify anyone.
+- It is slow without a graphics card: about 20 seconds for a 960x630 photo on an 8-thread PC,
+  and minutes for large ones. Copies over 100 megapixels are skipped.
+
 ## If grouping is off
 
 - Different people in one group: `facealbum regroup --threshold 0.5` (stricter).
@@ -103,3 +123,9 @@ face among the people you chose. The spot is relative to each photo's frame in t
 
     .venv\Scripts\python -m pip install pytest
     .venv\Scripts\python -m pytest
+
+## Credits
+
+Face models from [OpenCV Zoo](https://github.com/opencv/opencv_zoo): YuNet (MIT) and SFace
+(Apache 2.0). Upscaling model from [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
+(BSD-3). They are downloaded on first use and are not part of this repository.

@@ -64,7 +64,7 @@ def create_app(library: Path, output: Path, engine_factory=None) -> Flask:
     def start(work):
         with lock:
             if job["running"]:
-                raise LibraryError("Still working on the previous scan.")
+                raise LibraryError("Still working on the previous task. Try again when it finishes.")
             job.update(running=True, done=0, total=0, message="Starting", result=None, error=None)
 
         def run():
@@ -187,11 +187,16 @@ def create_app(library: Path, output: Path, engine_factory=None) -> Flask:
     @app.post("/api/build")
     def make():
         spec = request.get_json()
-        result = recipes.build(g.lib, spec, output)
-        if spec.pop("save", False):
-            recipes.save(g.lib, str(spec.get("name") or spec.get("kind")), spec)
-        result["urls"] = ["/output/" + Path(f).relative_to(output).as_posix() for f in result["files"]]
-        return jsonify(result)
+        keep = spec.pop("save", False)
+        recipes.pick(g.lib, spec)  # report problems with the choices straight away
+
+        def work(lib):
+            result = recipes.build(lib, spec, output, lambda a, b, m: job.update(done=a, total=b, message=m))
+            if keep:
+                recipes.save(lib, str(spec.get("name") or spec.get("kind")), spec)
+            result["urls"] = ["/output/" + Path(f).relative_to(output).as_posix() for f in result["files"]]
+            return result
+        return start(work)
 
     @app.post("/api/organize")
     def organise():

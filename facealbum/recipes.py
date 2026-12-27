@@ -29,10 +29,11 @@ def pick(lib: Library, spec: dict) -> tuple[list[dict], list[str]]:
     return photos, notes
 
 
-def build(lib: Library, spec: dict, output: Path) -> dict:
+def build(lib: Library, spec: dict, output: Path, progress=lambda done, total, msg: None) -> dict:
     """spec: {kind: collage|album, name, rule: {...}, style: {...}, format: jpg|png|pdf, link,
     match: {people: [A, B], gap: years}}
-    kind may also be video, with video: {seconds, fade, caption}."""
+    kind may also be video, with video: {seconds, fade, caption},
+    or enlarge, with enlarge: {factor, strength}."""
     kind = spec.get("kind", "collage")
     photos, notes = pick(lib, spec)
     if not photos:
@@ -47,8 +48,19 @@ def build(lib: Library, spec: dict, output: Path) -> dict:
         style, timing = make_style(spec.get("style") or {}), Timing.from_dict(spec.get("video") or {})
         style.align_eyes = True
         imaging.mark_output(output)
-        file, bad = make_video(photos, output / f"{name}.mp4", style, timing)
+        file, bad = make_video(photos, output / f"{name}.mp4", style, timing, progress)
         files = [file]
+    elif kind == "enlarge":
+        from .upscale import upscale_copies
+        photos = [one for p in photos for one in p.get("pair", [p])]
+        how = spec.get("enlarge") or {}
+        try:
+            factor, strength = int(how.get("factor") or 2), int(how.get("strength") or 60)
+        except (TypeError, ValueError):
+            raise LibraryError("Enlargement settings must be whole numbers.") from None
+        files, bad, more = upscale_copies(photos, output / name, factor, strength, progress)
+        return {"files": [str(f) for f in files], "photos": len(files), "skipped": bad,
+                "notes": notes + more}
     elif kind == "collage":
         style = make_style(spec.get("style") or {})
         fmt = spec.get("format", "jpg")
@@ -58,7 +70,7 @@ def build(lib: Library, spec: dict, output: Path) -> dict:
         imaging.mark_output(output)
         files, bad = make_collage(photos, output / f"{name}.{fmt}", style)
     else:
-        raise LibraryError("Kind must be collage, album or video.")
+        raise LibraryError("Kind must be collage, album, video or enlarge.")
     return {"files": [str(f) for f in files], "skipped": bad, "notes": notes,
             "photos": sum(len(p.get("pair", [p])) for p in photos)
             - len(bad) * (2 if kind != "album" and "pair" in photos[0] else 1)}

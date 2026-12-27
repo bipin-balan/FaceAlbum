@@ -34,6 +34,8 @@ class Style:
     eye_x: int = 50               # where the eyes go, in % of each photo's frame
     eye_y: int = 50
     eye_size: int = 22            # distance between the eyes, in % of the frame's short side
+    upscale: bool = False         # AI-sharpen photos that must be enlarged to fit
+    upscale_strength: int = 60    # 100 is sharpest, lower looks more natural
 
     def pixels(self) -> tuple[int, int]:
         if self.size in SIZES:
@@ -52,6 +54,8 @@ class Style:
             raise LibraryError("Gap must be from 0 to 200.")
         if not 1 <= self.per_page <= 100:
             raise LibraryError("Photos per page must be from 1 to 100.")
+        if not 1 <= self.upscale_strength <= 100:
+            raise LibraryError("Upscale strength must be from 1 to 100.")
         if not (0 <= self.eye_x <= 100 and 0 <= self.eye_y <= 100 and 3 <= self.eye_size <= 80):
             raise LibraryError("Eye position must be 0-100 and eye size 3-80 (percent).")
         try:
@@ -190,6 +194,14 @@ def _font(px: int, text: str = ""):
     return ImageFont.load_default(px)
 
 
+def _sharpen(im, factor, style):
+    """Enlarge up to 4x when the style asks for it and it would make a visible difference."""
+    if not style.upscale or factor < 1.15:
+        return im
+    from .upscale import upscale
+    return upscale(im, min(4, factor), style.upscale_strength)
+
+
 def _eye_aligned(photo, size, style):
     """Rotate, scale and shift so the eyes are level at the chosen spot. Where the photo
     ends inside the frame, a blurred copy of it fills the rest."""
@@ -207,12 +219,22 @@ def _eye_aligned(photo, size, style):
                           Image.Resampling.LANCZOS)
         mid = complex(mid.real * small.width / im.width, mid.imag * small.height / im.height)
         step, im = step / abs(step), small
-    start = mid - step * complex(w * style.eye_x / 100, h * style.eye_y / 100)
+    back = im.crop(tuple(round(v) for v in crop_box(im.size, w / h, []))).resize((w, h))
+    back = back.filter(ImageFilter.GaussianBlur(max(4, min(w, h) // 20)))
+    spot = complex(w * style.eye_x / 100, h * style.eye_y / 100)
+    if style.upscale and abs(step) < 1:  # only the visible part, as upscaling is slow
+        corners = [mid + step * (complex(x, y) - spot) for x in (0, w) for y in (0, h)]
+        x0, y0 = (max(0, int(min(f(c) for c in corners)) - 4) for f in (lambda c: c.real, lambda c: c.imag))
+        x1 = min(im.width, int(max(c.real for c in corners)) + 5)
+        y1 = min(im.height, int(max(c.imag for c in corners)) + 5)
+        part = im.crop((x0, y0, x1, y1))
+        im = _sharpen(part, 1 / abs(step), style)
+        grow = im.width / part.width
+        mid, step = (mid - complex(x0, y0)) * grow, step * grow
+    start = mid - step * spot
     matrix = (step.real, -step.imag, start.real, step.imag, step.real, start.imag)
     view = im.transform((w, h), Image.Transform.AFFINE, matrix, Image.Resampling.BICUBIC)
     mask = Image.new("L", im.size, 255).transform((w, h), Image.Transform.AFFINE, matrix)
-    back = im.crop(tuple(round(v) for v in crop_box(im.size, w / h, []))).resize((w, h))
-    back = back.filter(ImageFilter.GaussianBlur(max(4, min(w, h) // 20)))
     back.paste(view, (0, 0), mask)
     return back
 
@@ -223,6 +245,7 @@ def _fitted(photo, size, style):
     w, h = size
     im = imaging.load_image(photo["path"], max(w, h) * 3)
     im = im.crop(tuple(round(v) for v in crop_box(im.size, w / h, photo["focus"])))
+    im = _sharpen(im, w / im.width, style)
     return im.resize((w, h), Image.Resampling.LANCZOS)
 
 

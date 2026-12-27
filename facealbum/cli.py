@@ -83,6 +83,8 @@ def parser():
     p.add_argument("--eye-x", type=int, default=50, metavar="PCT", help="0 left, 100 right")
     p.add_argument("--eye-y", type=int, default=50, metavar="PCT", help="0 top, 100 bottom")
     p.add_argument("--eye-size", type=int, default=22, metavar="PCT", help="larger = closer crop")
+    p.add_argument("--upscale", action="store_true", help="AI-sharpen small photos that must be enlarged (slower)")
+    p.add_argument("--upscale-strength", type=int, default=60, metavar="PCT", help="lower looks more natural")
     p.add_argument("--format", choices=["jpg", "png", "pdf"], default="jpg")
     p.add_argument("--save", action="store_true", help="also save as a recipe under this name")
     p = sub.add_parser("video", help="show someone growing up: eyes stay put, photos fade by age")
@@ -98,7 +100,15 @@ def parser():
     p.add_argument("--eye-x", type=int, default=50, metavar="PCT", help="0 left, 100 right")
     p.add_argument("--eye-y", type=int, default=50, metavar="PCT", help="0 top, 100 bottom")
     p.add_argument("--eye-size", type=int, default=22, metavar="PCT", help="larger = closer crop")
+    p.add_argument("--upscale", action="store_true", help="AI-sharpen small photos that must be enlarged (slower)")
+    p.add_argument("--upscale-strength", type=int, default=60, metavar="PCT", help="lower looks more natural")
     p.add_argument("--save", action="store_true", help="also save as a recipe under this name")
+    p = sub.add_parser("upscale", help="save sharper, larger copies of matching photos")
+    p.add_argument("name", help="folder name for the copies")
+    _rule_args(p)
+    p.add_argument("--files", nargs="+", default=[], help="enlarge these files instead of matching photos")
+    p.add_argument("--factor", type=int, choices=[2, 3, 4], default=2)
+    p.add_argument("--strength", type=int, default=60, metavar="PCT", help="lower looks more natural")
     p = sub.add_parser("album", help="make an album folder with a gallery page")
     p.add_argument("name")
     _rule_args(p)
@@ -178,23 +188,35 @@ def main(argv=None) -> int:
                 spec["format"] = a.format
                 spec["style"] = {k: getattr(a, k) for k in
                                  ("layout", "size", "title", "background", "gap", "per_page", "seed",
-                                  "align_eyes", "eye_x", "eye_y", "eye_size")}
+                                  "align_eyes", "eye_x", "eye_y", "eye_size",
+                                  "upscale", "upscale_strength")}
                 if a.match_age:
                     spec["match"] = {"people": a.match_age, "gap": a.age_gap}
                 spec["rule"]["seed"] = a.seed
             elif a.cmd == "video":
-                spec["style"] = {k: getattr(a, k) for k in ("size", "title", "eye_x", "eye_y", "eye_size")}
+                spec["style"] = {k: getattr(a, k) for k in ("size", "title", "eye_x", "eye_y", "eye_size",
+                                                           "upscale", "upscale_strength")}
                 spec["video"] = {k: getattr(a, k) for k in ("seconds", "fade", "caption")}
                 if a.match_age:
                     spec["match"] = {"people": a.match_age, "gap": a.age_gap}
             else:
                 spec["link"] = a.link
-            _report(recipes.build(lib, spec, output))
+            _report(recipes.build(lib, spec, output, _progress))
             if a.save:
                 recipes.save(lib, a.name, spec)
+        elif a.cmd == "upscale":
+            if a.files:
+                from .imaging import safe_name
+                from .upscale import upscale_copies
+                files, bad, notes = upscale_copies([{"path": f} for f in a.files],
+                                                   output / safe_name(a.name), a.factor, a.strength, _progress)
+                _report({"files": files, "photos": len(files), "skipped": bad, "notes": notes})
+            else:
+                _report(recipes.build(lib, {"kind": "enlarge", "name": a.name, "rule": _rule(a), "enlarge":
+                                      {"factor": a.factor, "strength": a.strength}}, output, _progress))
         elif a.cmd == "run":
             if a.recipe:
-                _report(recipes.build(lib, recipes.load(lib, a.recipe), output))
+                _report(recipes.build(lib, recipes.load(lib, a.recipe), output, _progress))
             else:
                 for r in recipes.listing(lib):
                     print(f"{r['name']}  ({r['spec']['kind']})  {r['spec']['rule']}")

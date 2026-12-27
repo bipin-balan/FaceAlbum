@@ -358,6 +358,64 @@ def test_video_photos_are_spread_over_time():
     assert len(spread(items, 60)) == 52
 
 
+@pytest.fixture
+def fake_net(monkeypatch):
+    """A network that adds no detail, so results equal a plain 4x enlargement."""
+    from facealbum import upscale as up
+
+    class Net:
+        def setInput(self, x):
+            self.x = x
+
+        def forward(self):
+            return np.zeros((1, 48, *self.x.shape[2:]), np.float32)
+    monkeypatch.setattr(up, "_net", Net())
+    return up
+
+
+@pytest.mark.parametrize("size", [(1, 1), (256, 256), (257, 300), (600, 40)])
+def test_upscale_tiles_join_exactly(fake_net, size):
+    im = Image.fromarray(np.random.default_rng(1).integers(0, 255, (size[1], size[0], 3), np.uint8))
+    want = np.asarray(im).repeat(4, 0).repeat(4, 1)
+    assert np.array_equal(np.asarray(fake_net.upscale(im, 4)), want)
+    assert fake_net.upscale(im, 2.5, 50).size == (max(1, round(size[0] * 2.5)), round(size[1] * 2.5))
+
+
+def test_enlarged_copies(fake_net, named, tmp_path, pics, monkeypatch):
+    spec = {"kind": "enlarge", "name": "big", "rule": {"folder": "a2.jpg"}, "enlarge": {"factor": 3}}
+    r = recipes.build(named, spec, tmp_path / "out")
+    with Image.open(r["files"][0]) as im:
+        assert im.size == (900, 1200) and im.getexif()[0x0132].startswith("2023")
+    with pytest.raises(LibraryError):
+        recipes.build(named, {**spec, "enlarge": {"factor": 9}}, tmp_path / "out")
+    monkeypatch.setattr(fake_net, "MAX_OUTPUT", 1000)
+    with pytest.raises(LibraryError, match="large enough"):
+        recipes.build(named, spec, tmp_path / "out")
+
+
+@pytest.mark.parametrize("align", [False, True])
+def test_upscaling_does_not_move_anything(fake_net, named, align):
+    photo = select(named, Rule(folder="a2.jpg"))[0]
+    plain = collage.Style(align_eyes=align, eye_size=30)
+    sharp = collage.Style(align_eyes=align, eye_size=30, upscale=True, upscale_strength=100)
+    a, b = (np.asarray(collage._fitted(photo, (900, 700), s)).astype(int) for s in (plain, sharp))
+    assert abs(a - b).mean() < 1.5
+
+
+def test_model_file_cannot_run_code(tmp_path):
+    import io, pickle, zipfile
+    from facealbum.upscale import _read_weights
+
+    class Bad:
+        def __reduce__(self):
+            return os.system, ("echo unsafe",)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("m/data.pkl", pickle.dumps(Bad()))
+    with pytest.raises(pickle.UnpicklingError):
+        _read_weights(buf.getvalue())
+
+
 def test_safe_names():
     assert [safe_name(n) for n in ("a/b", "CON", "..", "Zoë ")] == ["a_b", "_CON", "untitled", "Zoë"]
 
@@ -377,18 +435,23 @@ def test_web(tmp_path, pics):
     assert c.post("/api/scan", json={"folder": str(pics)}).status_code == 403
     assert c.get("/api/state", headers={"Host": "evil.example"}).status_code == 403
     assert c.post("/api/scan", json={"folder": str(pics)}, headers=h).status_code == 200
-    for _ in range(100):
-        if not c.get("/api/job").json["running"]:
-            break
-        time.sleep(0.1)
+
+    def finish():
+        for _ in range(100):
+            if not c.get("/api/job").json["running"]:
+                break
+            time.sleep(0.1)
+        return c.get("/api/job").json
+    finish()
     st = c.get("/api/state").json
     assert st["job"]["error"] is None and st["photos"] == 6 and st["unsorted"] == 1
     p = st["people"][0]
     assert c.get(f"/face/{p['cover']}").mimetype == "image/jpeg"
     assert c.post(f"/api/person/{p['id']}/name", json={"name": "Ann"}, headers=h).status_code == 200
     assert c.post("/api/find", json={"rule": {"all": ["Ann"]}}, headers=h).json["count"] == 4
-    r = c.post("/api/build", headers=h, json={"kind": "collage", "name": "w x", "save": True,
-               "rule": {"all": ["Ann"]}, "style": {"size": "300x300"}}).json
+    assert c.post("/api/build", headers=h, json={"kind": "collage", "name": "w x", "save": True,
+                  "rule": {"all": ["Ann"]}, "style": {"size": "300x300"}}).status_code == 200
+    r = finish()["result"]
     assert c.get(r["urls"][0]).status_code == 200
     assert c.get("/api/state").json["recipes"][0]["name"] == "w x"
     assert c.get("/output/../lib/library.db").status_code == 404
