@@ -25,11 +25,16 @@ label input,label select{color:var(--ink);font-size:15px}label.check{display:fle
 fieldset{border:1px solid var(--line);border-radius:10px;background:var(--card);margin:0 0 16px;padding:14px 16px}legend{font-weight:600;padding:0 6px}
 .who{display:flex;flex-wrap:wrap;gap:8px}.who button{display:flex;align-items:center;gap:8px;border-radius:99px;padding:4px 12px 4px 4px}
 .who img{width:32px;height:32px;border-radius:50%}.who button[data-s=all],.who button[data-s=any]{background:var(--sel);border-color:var(--go)}.who button[data-s=exclude]{border-color:var(--bad);color:var(--bad)}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:16px;max-width:min(94vw,1100px)}dialog::backdrop{background:#000a}
+#stage{position:relative;width:fit-content;margin:auto}#stage>img{display:block;max-width:100%;max-height:66vh;border-radius:6px}
+.box{position:absolute;padding:0;background:none;border:2px solid #fff;border-radius:6px;box-shadow:0 0 0 1px #0008}.box:hover,.box[aria-pressed=true]{border-color:#6cc5ad;border-width:3px}
+.box span{position:absolute;top:100%;left:50%;transform:translateX(-50%);background:#000b;color:#fff;font-size:12px;padding:1px 6px;border-radius:4px;white-space:nowrap}
+.thumbs button{padding:0;border:0;background:none}
 #msg{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:9px;max-width:90vw;overflow-wrap:anywhere}
 #result img,#result video{max-width:100%;max-height:75vh;border-radius:8px;display:block;margin:10px 0}#result a{color:var(--go);overflow-wrap:anywhere}progress{width:100%;accent-color:var(--go)}
 </style></head><body>
 <header><strong>FaceAlbum</strong><nav>
-<button data-tab="scan">Add photos</button><button data-tab="people">People</button><button data-tab="unsorted">Unsorted faces</button><button data-tab="create">Create</button></nav><span id="stats"></span></header>
+<button data-tab="scan">Add photos</button><button data-tab="people">People</button><button data-tab="photos">Photos</button><button data-tab="unsorted">Unsorted faces</button><button data-tab="create">Create</button></nav><span id="stats"></span></header>
 <main>
 <section id="scan" hidden><h2>Add photos</h2><p>Enter a folder. Subfolders are included. Run it again any time to pick up new photos. Your photos stay where they are and nothing leaves this computer.</p>
 <form class="row" id="scanform"><label style="flex:1 1 320px">Folder<input id="folder" placeholder="C:\Users\you\Pictures" required></label><button class="go" id="scanbtn">Scan</button></form>
@@ -37,7 +42,11 @@ fieldset{border:1px solid var(--line);border-radius:10px;background:var(--card);
 <fieldset><legend>Grouping</legend><p>If different people end up in one group, raise the strictness. If one person is split across groups, lower it. Faces you have confirmed stay where they are.</p>
 <div class="row" style="margin:0"><label>Strictness (0.3–0.7)<input type="number" id="threshold" min="0.3" max="0.7" step="0.01"></label><button id="regroup">Regroup faces</button></div></fieldset></section>
 <section id="people" hidden><h2>People</h2><p>Type a name under a face and press Enter. Giving two groups the same name joins them. Click a face to check or correct a group. Birth dates (2015 or 2015-06-20) are only needed for matching ages.</p><div class="grid" id="peoplegrid"></div></section>
+<section id="photos" hidden><h2>Photos</h2><p>Search by name, for example: Mom and Sam without Dad since 2021. Click a photo to see or add names.</p>
+<form class="row" id="searchform"><label style="flex:1 1 320px">Names and dates<input id="search" list="names" autocomplete="off"></label><button class="go">Search</button><button type="button" id="usesearch">Use in Create</button></form>
+<p id="found" aria-live="polite"></p><div class="thumbs" id="photogrid"></div></section>
 <section id="faces" hidden><h2 id="facetitle"></h2><p id="facehelp"></p>
+<div class="row" id="personbar"><button data-make="collage">Make a collage</button><button data-make="video">Make an age video</button><button data-make="album">Make an album</button><button data-make="enlarge">Enlarge photos</button><button id="allphotos">See all photos</button></div>
 <div class="row"><label>Move selected to<input id="moveto" list="names"></label><button class="go" id="move">Move</button><label>Photo date<input id="fixdate" placeholder="1987-06-20" size="11"></label><button id="setdate">Set date</button><button id="takeoff">Not this person</button><button id="ignore">Ignore selected</button><button id="selall">Select all</button><button id="back">Back to people</button></div>
 <div class="grid faces" id="facegrid"></div></section>
 <section id="create" hidden><h2>Create a collage, video or album</h2>
@@ -59,13 +68,15 @@ fieldset{border:1px solid var(--line);border-radius:10px;background:var(--card);
 <p class="film" style="margin:12px 0 0">Choose one person above, or pair two at similar ages. Photos play from youngest to oldest with the eyes held in place. Up to 60 are used, spread evenly over time, unless you set At most.</p>
 <div class="row" id="enlargebox" style="margin:0" hidden><label>Enlarge by<select id="factor"><option value="2">2x</option><option value="3">3x</option><option value="4">4x</option></select></label><label>Strength %<input id="strength" type="number" min="1" max="100" value="60"></label><p style="margin:0;flex:1 1 320px">Saves larger, sharper copies and leaves the originals alone. Large photos can take minutes each. Lower strength looks more natural.</p></div>
 <div id="upbox"><label class="check"><input type="checkbox" id="upscale"> Sharpen small photos with AI upscaling (slower)</label><label id="upstrength" hidden style="width:120px">Strength %<input id="upscale_strength" type="number" min="1" max="100" value="60"></label></div>
+<label class="check" id="jpgbox" hidden><input type="checkbox" id="jpg"> Save HEIC and TIFF photos as JPG, so they open anywhere</label>
 <div id="eyes"><label class="check still"><input type="checkbox" id="align_eyes"> Line up the eyes in every photo</label>
 <div class="row" id="eyebox" style="margin:0" hidden><label>Across % (50 = center)<input id="eye_x" type="number" min="0" max="100" value="50"></label><label>Down % (50 = center)<input id="eye_y" type="number" min="0" max="100" value="50"></label><label>Closeness %<input id="eye_size" type="number" min="3" max="80" value="22"></label></div></div>
 <label class="check"><input type="checkbox" id="save"> Save these settings as a recipe</label></fieldset>
 <div class="row"><button class="go" id="build">Create</button><span id="count" aria-live="polite"></span></div></form>
 <div id="result"></div><div class="thumbs" id="preview"></div>
-<fieldset style="margin-top:24px"><legend>Or sort everything into folders</legend><p>Copies photos into one folder per named person. Repeat it later to add new photos.</p><div class="row" style="margin:0"><label class="check"><input type="checkbox" id="byyear"> Subfolders by year</label><button id="organize">Make person folders</button></div></fieldset></section>
-</main><datalist id="names"></datalist><datalist id="sizes"></datalist><div id="msg" role="status" hidden></div>
+<fieldset style="margin-top:24px"><legend>Or sort everything into folders</legend><p>Copies photos into one folder per named person. Repeat it later to add new photos.</p><div class="row" style="margin:0"><label class="check"><input type="checkbox" id="byyear"> Subfolders by year</label><label class="check"><input type="checkbox" id="orgjpg"> Save HEIC and TIFF photos as JPG</label><button id="organize">Make person folders</button></div></fieldset></section>
+</main><dialog id="viewer"><div id="stage"><img id="big" alt=""></div><div class="row" style="margin:12px 0 0"><span id="who2" class="who"></span></div>
+<form class="row" id="tagform" style="margin:12px 0 0"><label id="tagwhat">Add someone else in this photo<input id="tagname" list="names" autocomplete="off"></label><button class="go">Save name</button><button type="button" id="notthem" hidden>Not this person</button><button type="button" id="closeview">Close</button></form><p id="photoinfo" style="margin:10px 0 0;overflow-wrap:anywhere"></p></dialog><datalist id="names"></datalist><datalist id="sizes"></datalist><div id="msg" role="status" hidden></div>
 <script>
 const $=id=>document.getElementById(id), form=$('form');let S,current=null,picked=new Set(),who={},polling=false,building=false,timer,seq=0;
 function el(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e}
@@ -87,15 +98,33 @@ function card(p){const i=el('input',{value:p.name||'',placeholder:'Add a name',a
     if(twin&&!confirm(`Join this group with ${twin.name}?`)){i.value=p.name||'';return}
     try{await api(`/api/person/${p.id}/name`,{name:i.value})}catch(x){i.value=p.name||'';throw x}say(twin?'Groups joined':'Name saved');await refresh()});
   i.onkeydown=e=>{if(e.key==='Enter')i.blur()};
-  const b=el('img',{src:p.cover?'/face/'+p.cover:'',alt:label(p),loading:'lazy',tabIndex:0});b.onclick=guard(()=>openFaces(p));b.onkeydown=e=>e.key==='Enter'&&b.onclick();
+  const b=el('img',{...(p.cover?{src:'/face/'+p.cover}:{}),alt:label(p),loading:'lazy',tabIndex:0});b.onclick=guard(()=>openFaces(p));b.onkeydown=e=>e.key==='Enter'&&b.onclick();
   const d=el('input',{value:p.born||'',placeholder:'Birth date',ariaLabel:'Birth date for '+label(p)});d.onkeydown=e=>{if(e.key==='Enter')d.blur()};
   d.onchange=guard(async()=>{try{await api(`/api/person/${p.id}/born`,{born:d.value})}catch(x){d.value=p.born||'';throw x}say('Birth date saved');await refresh()});
   return el('div',{className:'card'},b,i,...(p.name?[d]:[]),el('small',{textContent:`${p.photos} photo${p.photos===1?'':'s'}`}))}
+let view=null,face=null,lastRule=null;
+async function openPhoto(id){view=await api('/api/photo/'+id);face=null;$('big').src='/photo/'+id+'?large=1';$('stage').querySelectorAll('.box').forEach(b=>b.remove());
+  for(const f of view.faces){const b=el('button',{type:'button',className:'box',ariaLabel:f.name?'Face of '+f.name:'Unnamed face'},el('span',{textContent:f.name||'Who?'}));b.style.cssText=`left:${f.x*100}%;top:${f.y*100}%;width:${f.w*100}%;height:${f.h*100}%`;b.onclick=()=>pickFace(f,b);$('stage').append(b)}
+  $('who2').replaceChildren(...view.tags.map(t=>{const b=el('button',{type:'button',textContent:t.name+' ✕',title:'Remove this name'});b.style.padding='4px 12px';b.onclick=guard(async()=>{await api(`/api/photo/${view.id}/untag`,{person:t.id});await reopen()});return b}));
+  $('photoinfo').textContent=(view.taken_src==='file'?'Date unknown':view.taken.slice(0,10))+' · '+view.path;pickFace(null);if(!$('viewer').open)$('viewer').showModal()}
+function pickFace(f,b){face=f;$('stage').querySelectorAll('.box').forEach(x=>x.setAttribute('aria-pressed',x===b));$('tagwhat').firstChild.textContent=f?'Name this face':'Add someone else in this photo';$('tagname').value=f?.name||'';$('notthem').hidden=!f?.person_id;if(f)$('tagname').focus()}
+async function reopen(){await refresh();await openPhoto(view.id);if(!$('photos').hidden)await search()}
+$('tagform').onsubmit=guard(async()=>{const name=$('tagname').value;if(!face){const f=view.faces.find(f=>f.name&&f.name.toLowerCase()===name.trim().toLowerCase());if(f)throw Error(f.name+' is already named in this photo.')}
+  face?await api(`/api/face/${face.id}/name`,{name}):await api(`/api/photo/${view.id}/tag`,{name});say('Name saved');await reopen()});
+$('notthem').onclick=guard(async()=>{await api('/api/faces/remove',{faces:[face.id]});await reopen()});$('closeview').onclick=()=>$('viewer').close();
+$('viewer').onclose=guard(()=>{if(!$('faces').hidden)return openFaces(current&&S.people.find(p=>p.id===current.id)||null)});
+async function search(){const d=await api('/api/search',{text:$('search').value});lastRule=d.rule;$('found').textContent=`${d.count} photo${d.count===1?'':'s'}`+(d.count>500?' (first 500 shown)':'');
+  $('photogrid').replaceChildren(...d.photos.map(p=>{const b=el('button',{type:'button',title:p.taken.slice(0,10)+' '+p.people.join(', ')},el('img',{src:'/photo/'+p.id,loading:'lazy',alt:p.people.join(', ')||'Photo with no names'}));b.onclick=guard(()=>openPhoto(p.id));return b}))}
+$('searchform').onsubmit=guard(search);$('usesearch').onclick=guard(async()=>{await search();setRule(lastRule);$('match').checked=false;show('create')});
+$('allphotos').onclick=guard(async()=>{$('search').value=current.name;show('photos');await search()});
+for(const b of document.querySelectorAll('[data-make]'))b.onclick=()=>{setRule({all:[current.name||'#'+current.id]});$('match').checked=false;$('kind').value=b.dataset.make;$('kind').onchange();$('name').value=label(current)+({collage:'',video:' growing up',album:' album',enlarge:' enlarged'})[b.dataset.make];show('create')};
+function setRule(q){who={};const lost=[];for(const s of['all','any','exclude'])for(const n of q[s]||[]){const p=S.people.find(p=>(p.name||'#'+p.id).toLowerCase()===n.toLowerCase()||'#'+p.id===n);p?who[p.id]=s:lost.push(n)}
+  for(const i of form.elements)if(i.name)i.type==='checkbox'?i.checked=!!q[i.name]:i.value=q[i.name]||(i.name==='sort'?'date':'');drawWho();return lost}
 async function openFaces(p){current=p;picked.clear();const list=await api('/api/faces'+(p?'?person='+p.id:''));
   $('facetitle').textContent=p?label(p):'Unsorted faces';$('facehelp').textContent=(p?'Select any that are wrong, then move them or choose Not this person. Double-click to see the whole photo.':list.length?'These did not clearly match anyone. Select faces and move them to a person, or ignore strangers.':'Nothing to sort.')+(list.length===1000?' Showing the first 1000.':'');
-  $('takeoff').hidden=$('back').hidden=!p;$('moveto').value='';
+  $('takeoff').hidden=$('back').hidden=$('personbar').hidden=!p;$('allphotos').hidden=!p?.name;$('moveto').value='';
   $('facegrid').replaceChildren(...list.map(f=>{const b=el('button',{className:'face',title:f.path},el('img',{src:'/face/'+f.id,loading:'lazy',alt:f.path}),el('small',{textContent:(f.taken_src==='file'?'date unknown':f.taken.slice(0,10))+(f.confirmed?' ✓':'')}));
-    b.dataset.id=f.id;b.dataset.photo=f.photo_id;b.setAttribute('aria-pressed',false);b.onclick=()=>mark(b,!picked.has(f.id));b.ondblclick=()=>open('/photo/'+f.photo_id+'?large=1','_blank','noopener');return b}));show('faces')}
+    b.dataset.id=f.id;b.dataset.photo=f.photo_id;b.setAttribute('aria-pressed',false);b.onclick=()=>mark(b,!picked.has(f.id));b.ondblclick=guard(()=>openPhoto(f.photo_id));return b}));show('faces')}
 function mark(b,on){const id=+b.dataset.id;on?picked.add(id):picked.delete(id);b.setAttribute('aria-pressed',on)}
 async function after(t){say(t);await refresh();const p=current&&S.people.find(q=>q.id===current.id);current&&!p?(current=null,show('people')):await openFaces(p||null)}
 const chosen=()=>{if(!picked.size)throw Error('Select at least one face first.');return[...picked]};
@@ -112,15 +141,15 @@ async function poll(){if(polling)return;polling=true;$('job').hidden=false;$('sc
 $('scanform').onsubmit=guard(async()=>{await api('/api/scan',{folder:$('folder').value,threshold:$('threshold').value});poll()});
 $('regroup').onclick=guard(async()=>{await api('/api/regroup',{threshold:$('threshold').value});poll()});
 const states=['','all','any','exclude'],words={all:'must be in',any:'any of',exclude:'not in'};
-function drawWho(){$('who').replaceChildren(...S.people.filter(p=>p.photos).map(p=>{const s=who[p.id]||'',b=el('button',{type:'button'},el('img',{src:'/face/'+p.cover,alt:'',loading:'lazy'}),label(p)+(s?` · ${words[s]}`:''));b.dataset.s=s;
-  b.onclick=()=>{who[p.id]=states[(states.indexOf(s)+1)%4];drawWho();preview()};return b}));
+function drawWho(){$('who').replaceChildren(...S.people.filter(p=>p.photos).map(p=>{const s=who[p.id]||'',b=el('button',{type:'button'},el('img',{...(p.cover?{src:'/face/'+p.cover}:{}),alt:'',loading:'lazy'}),label(p)+(s?` · ${words[s]}`:''));b.dataset.s=s;
+  b.querySelector('img').hidden=!p.cover;b.onclick=()=>{who[p.id]=states[(states.indexOf(s)+1)%4];drawWho();preview()};return b}));
   for(const id of['ma','mb']){const v=$(id).value;$(id).replaceChildren(el('option',{value:'',textContent:'Choose…'}),...S.people.filter(p=>p.name).map(p=>el('option',{textContent:p.name})));$(id).value=v;if($(id).selectedIndex<0)$(id).value=''}}
 function rule(){const r={all:[],any:[],exclude:[],seed:+$('seed').value||0};for(const p of S.people)if(who[p.id]&&p.photos&&(!$('match').checked||who[p.id]==='exclude'))r[who[p.id]].push(p.name||'#'+p.id);
   for(const i of form.elements)if(i.name)r[i.name]=i.type==='checkbox'?i.checked:i.value;return r}
 const style=()=>{const o={};for(const k of styleKeys)o[k]=$(k).type==='checkbox'?$(k).checked:$(k).value;return o};
-const spec=()=>({kind:$('kind').value,name:$('name').value,rule:rule(),style:style(),format:$('format').value,...($('kind').value==='video'?{video:{seconds:$('seconds').value,fade:$('fade').value,caption:$('caption').value}}:{}),...($('kind').value==='enlarge'?{enlarge:{factor:$('factor').value,strength:$('strength').value}}:{}),...($('match').checked?{match:{people:[$('ma').value,$('mb').value],gap:$('agegap').value}}:{})});
+const spec=()=>({kind:$('kind').value,name:$('name').value,rule:rule(),style:style(),format:$('format').value,...($('kind').value==='video'?{video:{seconds:$('seconds').value,fade:$('fade').value,caption:$('caption').value}}:{}),...($('kind').value==='album'?{jpg:$('jpg').checked}:{}),...($('kind').value==='enlarge'?{enlarge:{factor:$('factor').value,strength:$('strength').value}}:{}),...($('match').checked?{match:{people:[$('ma').value,$('mb').value],gap:$('agegap').value}}:{})});
 function toggles(){const film=$('kind').value==='video';for(const e of document.querySelectorAll('.still'))e.hidden=film;for(const e of document.querySelectorAll('.film'))e.hidden=!film;
-  $('matchbox').hidden=!$('match').checked;$('eyebox').hidden=!film&&!$('align_eyes').checked;$('styles').hidden=$('eyes').hidden=$('upbox').hidden=['album','enlarge'].includes($('kind').value);$('enlargebox').hidden=$('kind').value!=='enlarge';$('upstrength').hidden=!$('upscale').checked}
+  $('matchbox').hidden=!$('match').checked;$('eyebox').hidden=!film&&!$('align_eyes').checked;$('styles').hidden=$('eyes').hidden=$('upbox').hidden=['album','enlarge'].includes($('kind').value);$('jpgbox').hidden=$('kind').value!=='album';$('enlargebox').hidden=$('kind').value!=='enlarge';$('upstrength').hidden=!$('upscale').checked}
 function preview(){toggles();if($('match').checked&&!($('ma').value&&$('mb').value)){clearTimeout(timer);seq++;$('count').textContent='Choose two people.';$('preview').replaceChildren();$('build').disabled=true;return}
   clearTimeout(timer);timer=setTimeout(async()=>{const n=++seq;try{const d=await api('/api/find',spec());if(n!==seq)return;$('count').textContent=`${d.count} matching photo${d.count===1?'':'s'}`+(d.count>200?' (first 200 shown)':'')+(d.notes.length?'. '+d.notes.join(' '):'');$('build').disabled=building||!d.count;
   $('preview').replaceChildren(...d.photos.map(p=>el('img',{src:'/photo/'+p.id,loading:'lazy',alt:p.people.join(', ')||'Photo',title:p.caption||p.taken.slice(0,10)+' '+p.people.join(', ')})))}catch(x){if(n===seq){$('count').textContent=x.message;$('preview').replaceChildren();$('build').disabled=true}}},250)}
@@ -131,12 +160,10 @@ form.onsubmit=guard(async()=>{$('build').disabled=true;building=true;$('result')
   if(j.error)throw Error(j.error);const d=j.result;
   $('result').replaceChildren(el('p',{textContent:`Used ${d.photos} photos.`+(d.skipped.length?` ${d.skipped.length} could not be opened.`:'')+(d.notes.length?' '+d.notes.join(' '):'')}),...d.files.map((f,i)=>el('div',{},el('a',{href:encodeURI(d.urls[i]),target:'_blank',textContent:f}),...(/\.(jpg|png)$/.test(f)?[el('img',{src:encodeURI(d.urls[i]),alt:'Finished collage'})]:f.endsWith('.mp4')?[el('video',{src:encodeURI(d.urls[i]),controls:true,loop:true})]:[]))));
   if(save){$('save').checked=false;await refresh()}}catch(x){$('result').textContent='';throw x}finally{building=false;$('build').disabled=false}});
-$('recipe').onchange=()=>{const r=S.recipes.find(r=>r.name===$('recipe').value);if(!r)return;const spec=r.spec,q=spec.rule;who={};const lost=[];
-  for(const s of['all','any','exclude'])for(const n of q[s]||[]){const p=S.people.find(p=>(p.name||'#'+p.id).toLowerCase()===n.toLowerCase()||'#'+p.id===n);p?who[p.id]=s:lost.push(n)}
-  for(const i of form.elements)if(i.name)i.type==='checkbox'?i.checked=!!q[i.name]:i.value=q[i.name]||(i.name==='sort'?'date':'');
+$('recipe').onchange=()=>{const r=S.recipes.find(r=>r.name===$('recipe').value);if(!r)return;const spec=r.spec,q=spec.rule;const lost=setRule(q);
   for(const k of styleKeys)if(spec.style&&k in spec.style)if($(k).type==='checkbox')$(k).checked=spec.style[k];else $(k).value=k==='background'&&!spec.style[k].startsWith('#')?({black:'#000000'}[spec.style[k]]||'#ffffff'):spec.style[k];
-  $('kind').value=spec.kind;for(const k in spec.video||{})$(k).value=spec.video[k];for(const k in spec.enlarge||{})$(k).value=spec.enlarge[k];$('format').value=spec.format||'jpg';$('name').value=spec.name;drawWho();$('match').checked=!!spec.match;$('ma').value=spec.match?.people[0]||'';$('mb').value=spec.match?.people[1]||'';if(spec.match)$('agegap').value=spec.match.gap;preview();if(lost.length)say('No longer in the library: '+lost.join(', '))};
-$('organize').onclick=guard(async()=>{$('organize').disabled=true;try{const d=await api('/api/organize',{by_year:$('byyear').checked});say(`${d.added} photos added, ${d.already_there} already there. ${d.dest}`)}finally{$('organize').disabled=false}});
-for(const b of document.querySelectorAll('nav button'))b.onclick=guard(async()=>{if(b.dataset.tab==='unsorted')return openFaces(null);current=null;show(b.dataset.tab)});
+  $('kind').value=spec.kind;$('jpg').checked=!!spec.jpg;for(const k in spec.video||{})$(k).value=spec.video[k];for(const k in spec.enlarge||{})$(k).value=spec.enlarge[k];$('format').value=spec.format||'jpg';$('name').value=spec.name;drawWho();$('match').checked=!!spec.match;$('ma').value=spec.match?.people[0]||'';$('mb').value=spec.match?.people[1]||'';if(spec.match)$('agegap').value=spec.match.gap;preview();if(lost.length)say('No longer in the library: '+lost.join(', '))};
+$('organize').onclick=guard(async()=>{$('organize').disabled=true;try{const d=await api('/api/organize',{by_year:$('byyear').checked,jpg:$('orgjpg').checked});say(`${d.added} photos added, ${d.already_there} already there. ${d.dest}`)}finally{$('organize').disabled=false}});
+for(const b of document.querySelectorAll('nav button'))b.onclick=guard(async()=>{if(b.dataset.tab==='unsorted')return openFaces(null);if(b.dataset.tab==='photos'){show('photos');return search()}current=null;show(b.dataset.tab)});
 refresh().then(()=>show(S.photos?'people':'scan')).catch(x=>say(x.message));
 </script></body></html>

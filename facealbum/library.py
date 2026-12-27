@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS rejected(     -- "this face is not that person"
   face_id INTEGER REFERENCES faces(id) ON DELETE CASCADE,
   person_id INTEGER REFERENCES people(id) ON DELETE CASCADE,
   PRIMARY KEY(face_id, person_id));
+CREATE TABLE IF NOT EXISTS tags(         -- people named on a photo without a detected face
+  photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  PRIMARY KEY(photo_id, person_id));
 CREATE TABLE IF NOT EXISTS recipes(name TEXT PRIMARY KEY COLLATE NOCASE, spec TEXT NOT NULL);
 """
 
@@ -164,6 +168,8 @@ class Library:
         result["faces"] = local.engine.faces(im)
 
     def _store(self, r):
+        tags = self.db.execute("""SELECT person_id FROM tags JOIN photos ON id=photo_id
+                                  WHERE path=?""", (r["path"],)).fetchall()
         old = self.db.execute("SELECT taken, taken_src FROM photos WHERE path=?", (r["path"],)).fetchone()
         if old and old["taken_src"] in ("user", "year"):  # keep a date the user corrected
             r["taken"], r["taken_src"] = old
@@ -175,6 +181,7 @@ class Library:
             "INSERT INTO faces(photo_id,x,y,w,h,ex1,ey1,ex2,ey2,score,embedding) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             [(cur.lastrowid, *f["box"], *f["eyes"], f["score"], f["embedding"].astype("<f4").tobytes())
              for f in r["faces"]])
+        self.db.executemany("INSERT INTO tags VALUES(?,?)", [(cur.lastrowid, t[0]) for t in tags])
 
     # ---------------------------------------------------------------- grouping
 
@@ -223,7 +230,9 @@ class Library:
 
     def people(self):
         return [dict(r) for r in self.db.execute("""
-            SELECT p.id, p.name, p.born, COUNT(f.id) AS faces, COUNT(DISTINCT f.photo_id) AS photos,
+            SELECT p.id, p.name, p.born, COUNT(f.id) AS faces,
+              (SELECT COUNT(*) FROM (SELECT photo_id FROM faces WHERE person_id=p.id
+               UNION SELECT photo_id FROM tags WHERE person_id=p.id)) AS photos,
               (SELECT id FROM faces c WHERE c.person_id=p.id
                ORDER BY c.confirmed DESC, c.score * MIN(c.w, 0.3) DESC LIMIT 1) AS cover
             FROM people p LEFT JOIN faces f ON f.person_id=p.id
@@ -264,6 +273,7 @@ class Library:
                 self.db.execute("UPDATE faces SET person_id=?, confirmed=1 WHERE person_id=?", (target, s))
                 self.db.execute("""UPDATE people SET born=COALESCE(born,
                     (SELECT born FROM people WHERE id=?)) WHERE id=?""", (s, target))
+                self.db.execute("UPDATE OR IGNORE tags SET person_id=? WHERE person_id=?", (target, s))
                 self.db.execute("DELETE FROM people WHERE id=?", (s,))
         self.db.commit()
         return target
@@ -290,20 +300,49 @@ class Library:
 
     def assign_faces(self, face_ids, name: str) -> int:
         """Move faces to a person, creating them if needed."""
-        name = " ".join(name.split())
-        if not name or name.startswith("#") or name.isdigit():
-            raise LibraryError("Please enter a name (not a number).")
         if not face_ids:
             raise LibraryError("Select at least one face.")
-        row = self.db.execute("SELECT id FROM people WHERE name=? COLLATE NOCASE", (name,)).fetchone()
-        pid = row["id"] if row else self.db.execute(
-            "INSERT INTO people(name) VALUES(?)", (name,)).lastrowid
+        pid = self._named(name)
         for f in face_ids:
             self.db.execute("UPDATE faces SET person_id=?, confirmed=1, ignored=0 WHERE id=?", (pid, f))
             self.db.execute("DELETE FROM rejected WHERE face_id=? AND person_id=?", (f, pid))
         self._drop_empty()
         self.db.commit()
         return pid
+
+    def _named(self, name: str) -> int:
+        """The person with this name, created if new."""
+        name = " ".join(name.split())
+        if not name or name.startswith("#") or name.isdigit():
+            raise LibraryError("Please enter a name (not a number).")
+        row = self.db.execute("SELECT id FROM people WHERE name=? COLLATE NOCASE", (name,)).fetchone()
+        return row["id"] if row else self.db.execute(
+            "INSERT INTO people(name) VALUES(?)", (name,)).lastrowid
+
+    def name_face(self, face_id: int, name: str) -> int:
+        """Name a face. If it belongs to a group with no name yet, the whole group gets it;
+        if it was under another person's name, only this face moves."""
+        row = self.db.execute("""SELECT person_id, name FROM faces LEFT JOIN people
+            ON people.id=person_id WHERE faces.id=?""", (face_id,)).fetchone()
+        if row is None:
+            raise LibraryError("That face is no longer in the library.")
+        if row["person_id"] and not row["name"]:
+            return self.rename(row["person_id"], name)
+        return self.assign_faces([face_id], name)
+
+    def tag_photos(self, photo_ids, name: str) -> int:
+        """Say someone is in these photos, even where no face was found."""
+        pid = self._named(name)
+        self.db.executemany("""INSERT OR IGNORE INTO tags SELECT id, ? FROM photos WHERE id=?
+            AND NOT EXISTS (SELECT 1 FROM faces WHERE photo_id=photos.id AND person_id=?)""",
+                            [(pid, i, pid) for i in photo_ids])
+        self.db.commit()
+        return pid
+
+    def untag_photos(self, photo_ids, person_id: int):
+        self.db.executemany("DELETE FROM tags WHERE photo_id=? AND person_id=?",
+                            [(i, person_id) for i in photo_ids])
+        self.db.commit()
 
     def remove_faces(self, face_ids, ignore=False):
         """Take faces off their person. They are remembered and won't be put back."""

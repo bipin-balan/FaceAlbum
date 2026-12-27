@@ -83,16 +83,23 @@ def select(lib: Library, rule: Rule) -> list[dict]:
     for f in lib.db.execute("SELECT * FROM faces"):
         faces.setdefault(f["photo_id"], []).append(f)
 
+    tags: dict[int, set] = {}
+    for t in lib.db.execute("SELECT photo_id, person_id FROM tags"):
+        tags.setdefault(t["photo_id"], set()).add(t["person_id"])
+
     out, seen = [], set()
     for p in lib.db.execute("SELECT * FROM photos WHERE error IS NULL ORDER BY taken, path"):
         # Ignored faces still count as people: hiding a stranger doesn't remove them from a photo.
         fs = faces.get(p["id"], [])
         who = {f["person_id"] for f in fs if f["person_id"] is not None}
+        extra = tags.get(p["id"], set()) - who  # tagged by name, with no face found
+        who |= extra
         if not need <= who or (some and not some & who) or ban & who:
             continue
-        if rule.only and any(f["person_id"] not in wanted for f in fs):
+        if rule.only and (extra - wanted or any(f["person_id"] not in wanted for f in fs)):
             continue
-        if len(fs) < rule.min_people or (rule.max_people and len(fs) > rule.max_people):
+        if len(fs) + len(extra) < rule.min_people or (
+                rule.max_people and len(fs) + len(extra) > rule.max_people):
             continue
         if rule.since and p["taken"][:len(rule.since)] < rule.since:
             continue
@@ -107,8 +114,9 @@ def select(lib: Library, rule: Rule) -> list[dict]:
         if not rule.keep_duplicates and p["sha"] in seen:
             continue
         seen.add(p["sha"])
-        chosen = [f for f in fs if f["person_id"] in wanted] or \
-                 [f for f in fs if f["person_id"] is not None] or fs
+        chosen = [f for f in fs if f["person_id"] in wanted]
+        if not chosen and not wanted:  # never frame someone else in place of a chosen person
+            chosen = [f for f in fs if f["person_id"] is not None] or fs
         # Eye alignment follows the largest of the chosen faces.
         main = max(chosen, key=lambda f: f["w"] * f["h"], default=None)
         out.append({"id": p["id"], "path": p["path"], "taken": p["taken"], "sha": p["sha"],

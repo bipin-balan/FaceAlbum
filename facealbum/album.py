@@ -23,17 +23,34 @@ figcaption{{font-size:13px;color:#666;padding:4px 2px}}
 """
 
 
+def _copy_name(src: str, jpg: bool) -> str:
+    """The copy's file name. 'IMG_1.HEIC' becomes 'IMG_1_heic.jpg', so it can't be mixed up
+    with an IMG_1.jpg from the same folder."""
+    stem, ext = os.path.splitext(os.path.basename(src))
+    return f"{stem}_{ext[1:].lower()}.jpg" if jpg and ext.lower() in imaging.CONVERT else stem + ext
+
+
 def _place(src: str, dest: Path, link: bool) -> bool:
-    """Copy (or hard-link) one photo. False if the same photo is already there."""
+    """Copy (or hard-link) one photo, converting it if dest asks for a JPG of another format.
+    False if the same photo is already there."""
     st = os.stat(src)
+    convert = dest.suffix == ".jpg" and os.path.splitext(src)[1].lower() in imaging.CONVERT
     candidate, n = dest, 2
     while candidate.exists():
         have = candidate.stat()
         # NTFS, FAT and network drives round times differently, hence the tolerance.
-        if have.st_size == st.st_size and abs(have.st_mtime - st.st_mtime) < 2.1:
+        if (convert or have.st_size == st.st_size) and abs(have.st_mtime - st.st_mtime) < 2.1:
             return False
         candidate = dest.with_name(f"{dest.stem} ({n}){dest.suffix}")
         n += 1
+    if convert:
+        part = candidate.with_name(candidate.name + ".part")
+        try:
+            imaging.save_as_jpeg(src, part)
+            os.replace(part, candidate)
+        finally:
+            part.unlink(missing_ok=True)
+        return True
     if link:
         try:
             os.link(src, candidate)
@@ -44,7 +61,7 @@ def _place(src: str, dest: Path, link: bool) -> bool:
     return True
 
 
-def make_album(photos, folder: Path, title: str, link=False) -> tuple[Path, list[str]]:
+def make_album(photos, folder: Path, title: str, link=False, jpg=False) -> tuple[Path, list[str]]:
     """A new folder of numbered photos plus an index.html gallery that opens offline."""
     if not photos:
         raise LibraryError("No photos match.")
@@ -52,7 +69,7 @@ def make_album(photos, folder: Path, title: str, link=False) -> tuple[Path, list
     imaging.mark_output(folder)
     items, bad = [], []
     for i, p in enumerate(photos, 1):
-        name = f"{i:04d}_{os.path.basename(p['path'])}"
+        name = f"{i:04d}_{_copy_name(p['path'], jpg)}"
         thumb = f"thumbs/{i:04d}.jpg"
         try:
             im = imaging.load_image(p["path"], 900)
@@ -74,7 +91,8 @@ def make_album(photos, folder: Path, title: str, link=False) -> tuple[Path, list
     return folder, bad
 
 
-def organize(lib: Library, dest: Path, by_year=False, link=False, include_unnamed=False) -> dict:
+def organize(lib: Library, dest: Path, by_year=False, link=False, include_unnamed=False,
+             jpg=False) -> dict:
     """Copy photos into dest/<person>/[<year>/]. Safe to repeat: only adds what is new."""
     people = [p for p in lib.people() if p["photos"] and (p["name"] or include_unnamed)]
     if not people:
@@ -87,12 +105,13 @@ def organize(lib: Library, dest: Path, by_year=False, link=False, include_unname
         if taken_names.setdefault(name.lower(), p["id"]) != p["id"]:
             name += f" ({p['id']})"  # e.g. 'A/B' and 'A:B' clean up to the same folder name
         rows = lib.db.execute("""SELECT MIN(path) AS path, taken FROM photos WHERE error IS NULL
-            AND id IN (SELECT photo_id FROM faces WHERE person_id=?) GROUP BY sha""", (p["id"],))
+            AND id IN (SELECT photo_id FROM faces WHERE person_id=?
+            UNION SELECT photo_id FROM tags WHERE person_id=?) GROUP BY sha""", (p["id"], p["id"]))
         for r in rows.fetchall():
             folder = dest / name / r["taken"][:4] if by_year else dest / name
             try:
                 folder.mkdir(parents=True, exist_ok=True)
-                new = _place(r["path"], folder / os.path.basename(r["path"]), link)
+                new = _place(r["path"], folder / _copy_name(r["path"], jpg), link)
                 stats["added" if new else "already_there"] += 1
             except OSError:
                 stats["failed"] += 1

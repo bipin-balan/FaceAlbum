@@ -12,6 +12,8 @@ from flask import Flask, abort, g, jsonify, request, send_file
 from . import imaging, recipes
 from .album import organize
 from .collage import LAYOUTS, SIZES
+from .search import parse
+from .select import select
 from .library import DEFAULT_THRESHOLD, Library, LibraryError
 
 
@@ -125,6 +127,10 @@ def create_app(library: Path, output: Path, engine_factory=None) -> Flask:
         d = request.get_json()
         return jsonify(count=g.lib.set_taken([int(i) for i in d["photos"]], str(d.get("date", ""))))
 
+    @app.post("/api/face/<int:fid>/name")
+    def name_face(fid):
+        return jsonify(id=g.lib.name_face(fid, str(request.get_json().get("name", ""))))
+
     @app.post("/api/faces/assign")
     def assign():
         d = request.get_json()
@@ -176,6 +182,34 @@ def create_app(library: Path, output: Path, engine_factory=None) -> Flask:
         side = 1600 if request.args.get("large") else 360
         return cached(f"p_{r['sha'][:16]}_{side}", lambda: imaging.load_image(r["path"], side))
 
+    @app.get("/api/photo/<int:pid>")
+    def photo_info(pid):
+        p = g.lib.db.execute("SELECT * FROM photos WHERE id=?", (pid,)).fetchone()
+        if not p:
+            raise LibraryError("That photo is no longer in the library.")
+        faces = g.lib.db.execute("""SELECT f.id, f.x, f.y, f.w, f.h, f.person_id, n.name FROM faces f
+            LEFT JOIN people n ON n.id=f.person_id WHERE photo_id=? AND ignored=0 ORDER BY f.x""", (pid,))
+        tags = g.lib.db.execute("""SELECT n.id, n.name FROM tags JOIN people n ON n.id=person_id
+            WHERE photo_id=? ORDER BY n.name""", (pid,))
+        return jsonify(id=pid, path=p["path"], taken=p["taken"], taken_src=p["taken_src"],
+                       faces=[dict(f) for f in faces], tags=[dict(t) for t in tags])
+
+    @app.post("/api/photo/<int:pid>/tag")
+    def tag(pid):
+        return jsonify(id=g.lib.tag_photos([pid], str(request.get_json().get("name", ""))))
+
+    @app.post("/api/photo/<int:pid>/untag")
+    def untag(pid):
+        g.lib.untag_photos([pid], int(request.get_json()["person"]))
+        return jsonify(ok=True)
+
+    @app.post("/api/search")
+    def search():
+        rule = parse(g.lib, str(request.get_json().get("text", "")))
+        found = select(g.lib, rule)
+        return jsonify(rule=rule.to_dict(), count=len(found), photos=[
+            {k: p[k] for k in ("id", "taken", "people")} for p in found[:500]])
+
     @app.post("/api/find")
     def find():
         found, notes = recipes.pick(g.lib, request.get_json())
@@ -203,7 +237,8 @@ def create_app(library: Path, output: Path, engine_factory=None) -> Flask:
         d = request.get_json()
         dest = output / "People"
         return jsonify(dest=str(dest), **organize(g.lib, dest, bool(d.get("by_year")),
-                                                 include_unnamed=bool(d.get("include_unnamed"))))
+                                                 include_unnamed=bool(d.get("include_unnamed")),
+                                                 jpg=bool(d.get("jpg"))))
 
     @app.get("/output/<path:name>")
     def result_file(name):

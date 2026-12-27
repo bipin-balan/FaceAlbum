@@ -32,6 +32,14 @@ def _describe(name, birthday, day, exact):
     return f"{name}, {months} months" if months < 24 else f"{name}, {months // 12} y {months % 12} m"
 
 
+def _with_face(photos, name, notes):
+    """Name tags alone are not enough here: these layouts need to see the face."""
+    seen = [p for p in photos if p["eyes"]]
+    if len(seen) < len(photos):
+        notes.append(f"{len(photos) - len(seen)} photo(s) of {name} left out: no face was found.")
+    return seen
+
+
 def dated_photos(lib: Library, key: str, rule: Rule, notes: list) -> list[tuple[float, dict]]:
     """One person's photos, oldest first, captioned with their age (or the year if the birth
     date isn't known). Photos whose date is only a guess are left out."""
@@ -43,7 +51,7 @@ def dated_photos(lib: Library, key: str, rule: Rule, notes: list) -> list[tuple[
             p["caption"] = age.capitalize() if "month" in age or "about" in age else f"Age {age.split()[0]}"
         return out
     out, name = [], lib.label(pid)
-    found = select(lib, replace(rule, all=[f"#{pid}"], any=[], limit=0, sort="date"))
+    found = _with_face(select(lib, replace(rule, all=[f"#{pid}"], any=[], limit=0, sort="date")), name, notes)
     for p in found:
         if p["taken_src"] != "file":
             day = date.fromisoformat(p["taken"][:10])
@@ -60,7 +68,8 @@ def _aged(lib: Library, key: str, rule: Rule, notes: list) -> list[tuple[float, 
     if not born:
         raise LibraryError(f"Add a birth date for {name} first.")
     birthday, out, undated, before = parse_date(born), [], 0, 0
-    for p in select(lib, replace(rule, all=[f"#{pid}"], any=[], limit=0, sort="date")):
+    found = select(lib, replace(rule, all=[f"#{pid}"], any=[], limit=0, sort="date"))
+    for p in _with_face(found, name, notes):
         if p["taken_src"] == "file":
             undated += 1
             continue

@@ -32,6 +32,31 @@ Results go to the `output` folder.
 - Sizes: square, landscape, portrait, a4, letter, story, wallpaper, or e.g. `3000x2000`.
 - `facealbum collage --help` lists every option.
 
+## Working with names
+
+- **People**: name a group once and every photo in it is tagged. Later scans recognize them.
+- **Photos**: click a photo to see who is in it. Click a face to name it, or type a name with
+  no face selected to tag someone whose face wasn't found, such as from behind.
+- **Search**: type names and dates, then "Use in Create" to make something from the results.
+- **A person's page** (click their face): start a collage, age video, album or enlargement.
+
+Searches can look like this:
+
+    Mom and Sam                    both in the photo
+    Mom or Dad                     either one
+    only Sam in 2023               nobody else
+    Mom and Sam without Dad since 2021
+
+On the command line:
+
+    facealbum search "Mom and Sam since 2021"
+    facealbum tag Grandpa "D:\Photos\beach.jpg"
+    facealbum untag Grandpa "D:\Photos\beach.jpg"
+
+Names are kept in FaceAlbum's library, not written into the photo files. Someone tagged without
+a face is found by searches, collages, albums and person folders, but not by age videos or
+eye alignment, which need the face.
+
 ## Two people at similar ages
 
 Pairs photos of two people taken at about the same age, whatever year each was taken.
@@ -112,6 +137,9 @@ On the command line:
 ## Good to know
 
 - Reads JPG, PNG, HEIC, WebP, TIFF and BMP. Videos can be made, but not read.
+- iPhone HEIC photos are copied into albums and person folders as they are. To share them, tick
+  "Save HEIC and TIFF photos as JPG", or add `--jpg` to `album` or `organize`. The date and
+  other details are kept. Person folders made earlier keep their HEIC copies as well.
 - Profiles, very small faces, young children and close relatives are harder to tell apart.
 - Dates come from the photo's own data, then its file name, then when the file
   was last edited. That last one is only a guess, so age matching ignores it.

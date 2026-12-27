@@ -416,6 +416,141 @@ def test_model_file_cannot_run_code(tmp_path):
         _read_weights(buf.getvalue())
 
 
+def test_naming_one_face_names_the_whole_group(lib):
+    face = lambda photo: lib.db.execute("""SELECT f.id FROM faces f JOIN photos p ON p.id=f.photo_id
+        WHERE path LIKE ? ORDER BY x""", (f"%{photo}",)).fetchone()[0]
+    lib.name_face(face("b1.jpg"), "Bob")
+    assert len(select(lib, Rule(all=["Bob"]))) == 3
+    lib.name_face(face("b1.jpg"), "Bobby")  # correcting a named person moves only this face
+    assert len(select(lib, Rule(all=["Bob"]))) == 2 and len(select(lib, Rule(all=["Bobby"]))) == 1
+
+
+def test_name_tags_without_a_face(named, tmp_path, pics):
+    photo = {r["path"]: r["id"] for r in named.db.execute("SELECT id, path FROM photos")}
+    b1 = photo[str(pics / "b1.jpg")]
+    named.tag_photos([b1], " grandpa ")
+    named.tag_photos([b1], "Bob")  # already there as a face: no second entry
+    assert named.db.execute("SELECT COUNT(*) FROM tags").fetchone()[0] == 1
+    got = select(named, Rule(all=["Grandpa"]))
+    assert names(got) == ["b1.jpg"] and got[0]["people"] == ["Bob", "grandpa"]
+    assert got[0]["focus"] == [] and got[0]["eyes"] is None  # doesn't zoom in on Bob instead
+    assert not select(named, Rule(all=["Bob"], only=True, folder="b1.jpg"))
+    assert [p["photos"] for p in named.people() if p["name"] == "grandpa"] == [1]
+    set_date(named, "b1.jpg", "2001")
+    with pytest.raises(LibraryError, match="no face was found"):
+        recipes.pick(named, {"kind": "video", "rule": {"all": ["Grandpa"]}})
+    organize(named, tmp_path / "p")
+    assert (tmp_path / "p" / "grandpa" / "b1.jpg").exists()
+    draw(pics / "b1.jpg", ["bob"], (450, 300))  # an edited file keeps its tags
+    named.scan([pics], FakeEngine)
+    assert len(select(named, Rule(all=["Grandpa"]))) == 1
+    named.rename(named.find_person("grandpa"), "Ann")  # joining people moves tags too
+    assert "b1.jpg" in names(select(named, Rule(all=["Ann"])))
+    named.untag_photos([r["id"] for r in named.db.execute("SELECT id FROM photos")], named.find_person("Ann"))
+    assert "b1.jpg" not in names(select(named, Rule(all=["Ann"])))
+
+
+@pytest.mark.parametrize("text,want", [
+    ("", {}),
+    ("ann", dict(all=["Ann"])),
+    ("photos of Ann and Bob", dict(all=["Ann", "Bob"])),
+    ("Ann Lee, bob", dict(all=["Ann Lee", "Bob"])),
+    ("Ann or Bob", dict(any=["Ann", "Bob"])),
+    ("Ann and Bob or Ann Lee", dict(all=["Ann"], any=["Bob", "Ann Lee"])),
+    ("Ann without Bob and Ann Lee since 2021", dict(all=["Ann"], exclude=["Bob", "Ann Lee"], since="2021")),
+    ("only Ann in 2023", dict(all=["Ann"], only=True, since="2023", until="2023")),
+    ("Bob 2019-2021", dict(all=["Bob"], since="2019", until="2021")),
+    ("Bob from 2019 to 2021-06", dict(all=["Bob"], since="2019", until="2021-06")),
+    ("Ann before 2020-01 after 2018-12-31", dict(all=["Ann"], since="2019-01-01", until="2019-12")),
+    ("Ann's photos", dict(all=["Ann"])),
+])
+def test_search_words(named, text, want):
+    from facealbum.search import parse
+    named._named("Ann Lee")
+    assert parse(named, text).to_dict() == want
+
+
+@pytest.mark.parametrize("text", ["Annette", "Ann and Zed", "after 2020-13-45"])
+def test_search_explains_unknown_words(named, text):
+    from facealbum.search import parse
+    with pytest.raises(LibraryError):
+        parse(named, text)
+
+
+def display_p3() -> bytes:
+    """A minimal version of the colour profile iPhones attach to photos."""
+    from struct import pack
+    fixed = lambda *v: b"".join(pack(">i", round(x * 65536)) for x in v)
+    name = b"Display P3\0"
+    curve = b"curv" + bytes(4) + pack(">IH", 1, round(2.2 * 256)) + bytes(2)
+    parts = {b"desc": b"desc" + bytes(4) + pack(">I", len(name)) + name + bytes(78 + 1),
+             b"cprt": b"text" + bytes(4) + b"none\0" + bytes(3),
+             b"wtpt": b"XYZ " + bytes(4) + fixed(0.9642, 1, 0.8249),
+             b"rXYZ": b"XYZ " + bytes(4) + fixed(0.5151, 0.2412, -0.0011),
+             b"gXYZ": b"XYZ " + bytes(4) + fixed(0.2920, 0.6922, 0.0419),
+             b"bXYZ": b"XYZ " + bytes(4) + fixed(0.1571, 0.0666, 0.7841),
+             b"rTRC": curve, b"gTRC": curve, b"bTRC": curve}
+    table, body, at = b"", b"", 128 + 4 + 12 * len(parts)
+    for key, data in parts.items():
+        data += bytes(-len(data) % 4)
+        table += key + pack(">II", at + len(body), len(data))
+        body += data
+    head = pack(">I", at + len(body)) + bytes(4) + pack(">I", 0x02100000) + b"mntrRGB XYZ " \
+        + pack(">6H", 2024, 1, 1, 0, 0, 0) + b"acsp" + bytes(28) + fixed(0.9642, 1, 0.8249) + bytes(48)
+    return head + pack(">I", len(parts)) + table + body
+
+
+@pytest.mark.parametrize("ext", ["heic", "jpg"])
+def test_phone_colours_and_rotation(tmp_path, ext):
+    from facealbum.imaging import load_image, save_as_jpeg
+    im = Image.new("RGB", (400, 300), (234, 51, 35))  # standard pure red, written in Display P3
+    im.paste((255, 255, 255), (0, 0, 400, 60))        # white strip along the stored top edge
+    exif = Image.Exif()
+    exif[0x0112] = 6  # shot upright: must be turned a quarter clockwise to view
+    # As bytes, so the HEIC writer also stores the rotation in the file structure, as phones do.
+    im.save(tmp_path / f"p.{ext}", quality=95, exif=exif.tobytes(), icc_profile=display_p3())
+    save_as_jpeg(tmp_path / f"p.{ext}", tmp_path / "copy.jpg")
+    for got in (load_image(tmp_path / f"p.{ext}"), load_image(tmp_path / "copy.jpg")):
+        assert got.size == (300, 400)
+        assert min(got.getpixel((285, 200))) > 240  # the strip is now on the right
+        r, g, b = got.getpixel((100, 200))
+        assert r > 245 and g < 25 and b < 25
+
+
+def test_heic_copies_as_jpg(tmp_path):
+    """A dated HEIC next to a JPG with the same name and time."""
+    pytest.importorskip("pillow_heif")
+    from facealbum.imaging import load_image
+    pics = tmp_path / "pics"
+    draw(pics / "IMG_1.jpg", ["ann"], (400, 300))
+    exif = Image.Exif()
+    exif.get_ifd(0x8769)[0x9003] = "2019:05:04 10:00:00"
+    load_image(pics / "IMG_1.jpg").rotate(90, expand=True).save(pics / "IMG_1.HEIC", quality=95, exif=exif)
+    os.utime(pics / "IMG_1.HEIC", (pics / "IMG_1.jpg").stat()[7:9])  # same time as the JPG
+    lib = Library(tmp_path / "lib")
+    lib.scan([pics], FakeEngine)
+    assert [p["taken"][:4] for p in select(lib, Rule(folder="IMG_1.HEIC"))] == ["2019"]
+    lib.tag_photos([r["id"] for r in lib.db.execute("SELECT id FROM photos")], "Ann")
+    before = {p: p.read_bytes() for p in pics.iterdir()}
+
+    for again in (False, True):
+        s = organize(lib, tmp_path / "people", jpg=True)
+        assert (s["added"], s["already_there"], s["failed"]) == ((0, 2, 0) if again else (2, 0, 0))
+    folder = tmp_path / "people" / "Ann"
+    assert sorted(p.name for p in folder.iterdir()) == ["IMG_1.jpg", "IMG_1_heic.jpg"]
+    with Image.open(folder / "IMG_1_heic.jpg") as im:
+        assert im.format == "JPEG" and im.size == (300, 400)
+        assert im.getexif().get_ifd(0x8769)[0x9003].startswith("2019") and im.getexif()[0x0112] == 1
+
+    r = recipes.build(lib, {"kind": "album", "name": "a", "jpg": True}, tmp_path / "out")
+    page = open(r["files"][0], encoding="utf-8").read()
+    assert "_IMG_1_heic.jpg" in page and ".HEIC" not in page
+    r = recipes.build(lib, {"kind": "album", "name": "b"}, tmp_path / "out")
+    assert "IMG_1.HEIC" in open(r["files"][0], encoding="utf-8").read()
+    assert before == {p: p.read_bytes() for p in pics.iterdir()}
+    lib.close()
+
+
 def test_safe_names():
     assert [safe_name(n) for n in ("a/b", "CON", "..", "Zoë ")] == ["a_b", "_CON", "untitled", "Zoë"]
 
@@ -454,5 +589,11 @@ def test_web(tmp_path, pics):
     r = finish()["result"]
     assert c.get(r["urls"][0]).status_code == 200
     assert c.get("/api/state").json["recipes"][0]["name"] == "w x"
+    found = c.post("/api/search", json={"text": "ann"}, headers=h).json
+    assert found["rule"] == {"all": ["Ann"]} and found["count"] == 4
+    pid = found["photos"][0]["id"]
+    assert c.post(f"/api/photo/{pid}/tag", json={"name": "Gran"}, headers=h).status_code == 200
+    info = c.get(f"/api/photo/{pid}").json
+    assert info["faces"][0]["name"] == "Ann" and info["tags"][0]["name"] == "Gran"
     assert c.get("/output/../lib/library.db").status_code == 404
     assert c.post("/api/build", json={"rule": {"since": "x"}}, headers=h).status_code == 400

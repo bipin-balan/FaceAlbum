@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 from datetime import datetime
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageCms, ImageOps
 
 try:
     import pillow_heif
@@ -23,6 +24,34 @@ if HEIF:
 OUTPUT_MARKER = ".facealbum-output"
 
 
+# Formats that many browsers and Windows or Android apps can't show.
+CONVERT = {".heic", ".heif", ".tif", ".tiff"}
+
+
+def _to_srgb(im: Image.Image) -> Image.Image:
+    """Phones often store wide-gamut colours, which look dull if treated as standard ones."""
+    profile = im.info.pop("icc_profile", None)
+    if not profile or im.mode != "RGB":
+        return im
+    try:
+        source = ImageCms.ImageCmsProfile(io.BytesIO(profile))
+        if "srgb" in ImageCms.getProfileDescription(source).lower():
+            return im
+        return ImageCms.profileToProfile(im, source, ImageCms.createProfile("sRGB"), outputMode="RGB")
+    except (ImageCms.PyCMSError, OSError):
+        return im  # damaged or unusual profile: use the colours as they are
+
+
+def save_as_jpeg(src: str | Path, dest: Path) -> None:
+    """A full-size JPG copy that keeps the date and other EXIF details, and the file time."""
+    with Image.open(src) as original:
+        exif = original.getexif()
+    exif[0x0112] = 1  # load_image already turns it upright
+    st = os.stat(src)
+    load_image(src).save(dest, "JPEG", quality=95, subsampling=0, exif=exif)
+    os.utime(dest, (st.st_atime, st.st_mtime))
+
+
 def load_image(source: str | Path | bytes, max_side: int | None = None) -> Image.Image:
     """Open an image upright (EXIF rotation applied), as RGB, optionally shrunk."""
     with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as im:
@@ -37,7 +66,7 @@ def load_image(source: str | Path | bytes, max_side: int | None = None) -> Image
             im = im.convert("RGB")
         if max_side and max(im.size) > max_side:
             im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-        return im
+        return _to_srgb(im)
 
 
 def _exif_date(raw):

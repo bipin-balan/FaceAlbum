@@ -30,7 +30,7 @@ def pick(lib: Library, spec: dict) -> tuple[list[dict], list[str]]:
 
 
 def build(lib: Library, spec: dict, output: Path, progress=lambda done, total, msg: None) -> dict:
-    """spec: {kind: collage|album, name, rule: {...}, style: {...}, format: jpg|png|pdf, link,
+    """spec: {kind: collage|album, name, rule: {...}, style: {...}, format: jpg|png|pdf, link, jpg,
     match: {people: [A, B], gap: years}}
     kind may also be video, with video: {seconds, fade, caption},
     or enlarge, with enlarge: {factor, strength}."""
@@ -42,7 +42,7 @@ def build(lib: Library, spec: dict, output: Path, progress=lambda done, total, m
     if kind == "album":
         photos = [one for p in photos for one in p.get("pair", [p])]
         folder, bad = make_album(photos, output / name, str(spec.get("name") or "Album"),
-                                 bool(spec.get("link")))
+                                 bool(spec.get("link")), bool(spec.get("jpg")))
         files = [folder / "index.html"]
     elif kind == "video":
         style, timing = make_style(spec.get("style") or {}), Timing.from_dict(spec.get("video") or {})

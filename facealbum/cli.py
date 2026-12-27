@@ -10,6 +10,7 @@ from . import __version__, recipes
 from .album import organize
 from .collage import LAYOUTS, SIZES
 from .library import DEFAULT_THRESHOLD, Library, LibraryError
+from .search import parse
 from .select import Rule, select
 
 HOME = Path(__file__).resolve().parent.parent
@@ -58,6 +59,13 @@ def parser():
     p = sub.add_parser("name", help="name a group, e.g. name 3 Mom")
     p.add_argument("person")
     p.add_argument("name")
+    p = sub.add_parser("search", help='find photos by typing names, e.g. search "Mom and Sam since 2021"')
+    p.add_argument("text", nargs="+")
+    for cmd, about in (("tag", "say someone is in these photos, even if no face was found"),
+                       ("untag", "take back a name added with 'tag'")):
+        p = sub.add_parser(cmd, help=about)
+        p.add_argument("name")
+        p.add_argument("files", nargs="+")
     p = sub.add_parser("born", help="set a birth date, for age matching, e.g. born Sam 2015-06-20")
     p.add_argument("person")
     p.add_argument("date", help="2015, 2015-06 or 2015-06-20; use '' to clear")
@@ -113,6 +121,7 @@ def parser():
     p.add_argument("name")
     _rule_args(p)
     p.add_argument("--link", action="store_true", help="hard-link instead of copying, to save space")
+    p.add_argument("--jpg", action="store_true", help="save HEIC and TIFF copies as JPG, for sharing")
     p.add_argument("--save", action="store_true", help="also save as a recipe under this name")
     p = sub.add_parser("run", help="run a saved recipe again; without a name, list them")
     p.add_argument("recipe", nargs="?")
@@ -120,8 +129,20 @@ def parser():
     p.add_argument("dest", nargs="?", help="default: 'People' in the output folder")
     p.add_argument("--by-year", action="store_true")
     p.add_argument("--link", action="store_true", help="hard-link instead of copying, to save space")
+    p.add_argument("--jpg", action="store_true", help="save HEIC and TIFF copies as JPG, for sharing")
     p.add_argument("--include-unnamed", action="store_true")
     return ap
+
+
+def _photo_ids(lib, files) -> list[int]:
+    ids = []
+    for f in files:
+        row = lib.db.execute("SELECT id FROM photos WHERE path=? COLLATE NOCASE",
+                             (str(Path(f).expanduser().resolve()),)).fetchone()
+        if not row:
+            raise LibraryError(f"Not in the library: {f}. Scan its folder first.")
+        ids.append(row["id"])
+    return ids
 
 
 def _progress(done, total, msg):
@@ -169,16 +190,15 @@ def main(argv=None) -> int:
             lib.set_born(lib.find_person(a.person), a.date)
             print("Saved.")
         elif a.cmd == "set-date":
-            ids = []
-            for f in a.files:
-                row = lib.db.execute("SELECT id FROM photos WHERE path=? COLLATE NOCASE",
-                                     (str(Path(f).expanduser().resolve()),)).fetchone()
-                if not row:
-                    raise LibraryError(f"Not in the library: {f}. Scan its folder first.")
-                ids.append(row["id"])
-            print(f"Updated {lib.set_taken(ids, a.date)} photo(s).")
-        elif a.cmd == "find":
-            found = select(lib, Rule.from_dict(_rule(a)))
+            print(f"Updated {lib.set_taken(_photo_ids(lib, a.files), a.date)} photo(s).")
+        elif a.cmd == "tag":
+            pid = lib.tag_photos(_photo_ids(lib, a.files), a.name)
+            print(f"Tagged {lib.label(pid)}.")
+        elif a.cmd == "untag":
+            lib.untag_photos(_photo_ids(lib, a.files), lib.find_person(a.name))
+            print("Removed.")
+        elif a.cmd in ("find", "search"):
+            found = select(lib, parse(lib, " ".join(a.text)) if a.cmd == "search" else Rule.from_dict(_rule(a)))
             for p in found:
                 print(p["taken"][:10], p["path"], "|", ", ".join(p["people"]))
             print(f"{len(found)} photos")
@@ -200,7 +220,7 @@ def main(argv=None) -> int:
                 if a.match_age:
                     spec["match"] = {"people": a.match_age, "gap": a.age_gap}
             else:
-                spec["link"] = a.link
+                spec["link"], spec["jpg"] = a.link, a.jpg
             _report(recipes.build(lib, spec, output, _progress))
             if a.save:
                 recipes.save(lib, a.name, spec)
@@ -222,7 +242,7 @@ def main(argv=None) -> int:
                     print(f"{r['name']}  ({r['spec']['kind']})  {r['spec']['rule']}")
         elif a.cmd == "organize":
             dest = Path(a.dest).expanduser().resolve() if a.dest else output / "People"
-            s = organize(lib, dest, a.by_year, a.link, a.include_unnamed)
+            s = organize(lib, dest, a.by_year, a.link, a.include_unnamed, a.jpg)
             print(f"{dest}\n{s['people']} people: {s['added']} photos added, "
                   f"{s['already_there']} already there, {s['failed']} failed.")
         return 0
