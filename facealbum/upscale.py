@@ -119,10 +119,16 @@ def _to_onnx(weights: dict[str, np.ndarray]) -> bytes:
     return _field(1, 8) + _field(7, graph) + _field(8, _field(1, "") + _field(2, 13))
 
 
+def _ort_providers(ort) -> list[str]:
+    available = set(ort.get_available_providers())
+    preferred = ["DmlExecutionProvider", "CPUExecutionProvider"]
+    return [p for p in preferred if p in available] or list(available)
+
+
 def _load():
     global _net
     if _net is None:
-        import cv2
+        import onnxruntime as ort
         path = MODEL_DIR / NAME
         if not path.exists():
             print(f"Downloading {NAME} (4.9 MB) ...", flush=True)
@@ -134,8 +140,13 @@ def _load():
             tmp = path.with_suffix(".part")
             tmp.write_bytes(data)
             os.replace(tmp, path)
-        model = np.frombuffer(_to_onnx(_read_weights(path.read_bytes())), np.uint8)
-        _net = cv2.dnn.readNetFromONNX(model)
+        model = _to_onnx(_read_weights(path.read_bytes()))
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        # DirectML requires sequential execution without memory pattern optimization.
+        opts.enable_mem_pattern = False
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        _net = ort.InferenceSession(model, sess_options=opts, providers=_ort_providers(ort))
     return _net
 
 
@@ -153,8 +164,7 @@ def _times_four(rgb: np.ndarray) -> np.ndarray:
         for x in range(0, w, TILE):
             tile = padded[y:y + side, x:x + side].astype(np.float32).transpose(2, 0, 1)[None] / 255
             with _lock:  # the network is shared between web requests
-                net.setInput(tile)
-                detail = net.forward()[0]
+                detail = net.run(None, {"in": tile})[0][0]
             # Rearrange 48 channels into a 4x larger picture, added to the enlarged original.
             detail = detail.reshape(3, SCALE, SCALE, side, side).transpose(0, 3, 1, 4, 2)
             detail = detail.reshape(3, side * SCALE, side * SCALE)

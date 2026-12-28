@@ -364,11 +364,9 @@ def fake_net(monkeypatch):
     from facealbum import upscale as up
 
     class Net:
-        def setInput(self, x):
-            self.x = x
-
-        def forward(self):
-            return np.zeros((1, 48, *self.x.shape[2:]), np.float32)
+        def run(self, _outputs, inputs):
+            x = inputs["in"]
+            return [np.zeros((1, 48, *x.shape[2:]), np.float32)]
     monkeypatch.setattr(up, "_net", Net())
     return up
 
